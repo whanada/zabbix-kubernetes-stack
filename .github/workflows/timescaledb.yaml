@@ -4,27 +4,21 @@ on:
   push:
     branches: [main]
     paths: [images/timescaledb/**, scripts/test-image, .github/workflows/timescaledb.yaml]
+  pull_request:
+    branches: [main]
+    paths: [images/timescaledb/**, scripts/test-image, .github/workflows/timescaledb.yaml]
 permissions:
   contents: read
-  id-token: write
 jobs:
-  image:
+  validate:
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
-    if: vars.AWS_IMAGE_PUBLISHER_ROLE != ''
     steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: ${{ vars.AWS_IMAGE_PUBLISHER_ROLE }}
-          aws-region: us-east-1
-      - id: registry
-        uses: aws-actions/amazon-ecr-login@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build and test PostgreSQL extension
-        env:
-          REGISTRY: ${{ steps.registry.outputs.registry }}
         run: |
           set -euo pipefail
-          image="${REGISTRY}/zabbix-kubernetes-stack/timescaledb:17-${GITHUB_SHA}"
+          image="zabbix-timescaledb:17-${GITHUB_SHA}"
           docker build -t "$image" images/timescaledb
           docker run -d --name postgres -e POSTGRES_PASSWORD=validation \
             --user 26 --entrypoint sh "$image" -ec '
@@ -42,13 +36,55 @@ jobs:
           echo "IMAGE=$image" >> "$GITHUB_ENV"
       - name: Validate Zabbix TimescaleDB schema bootstrap
         run: bash scripts/test-image "$IMAGE"
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build and test PostgreSQL extension
+        run: |
+          set -euo pipefail
+          image="zabbix-timescaledb:17-${GITHUB_SHA}"
+          docker build -t "$image" images/timescaledb
+          docker run -d --name postgres -e POSTGRES_PASSWORD=validation \
+            --user 26 --entrypoint sh "$image" -ec '
+              export PATH=/usr/lib/postgresql/17/bin:$PATH
+              initdb -D /tmp/test-pg --encoding=UTF8
+              exec postgres -D /tmp/test-pg -k /tmp -c shared_preload_libraries=timescaledb'
+          trap 'docker logs postgres; docker rm -f postgres' EXIT
+          for attempt in {1..30}; do
+            if docker exec postgres pg_isready -h /tmp -U postgres; then break; fi
+            if [[ "$(docker inspect --format '{{.State.Running}}' postgres)" != true ]]; then exit 1; fi
+            sleep 1
+          done
+          docker exec postgres psql -At -h /tmp -U postgres -v ON_ERROR_STOP=1 \
+            -c 'CREATE EXTENSION timescaledb;' -c 'SHOW timescaledb.license;' | grep -Fx timescale
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Validate Zabbix TimescaleDB schema bootstrap
+        run: bash scripts/test-image "$IMAGE"
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ secrets.AWS_IMAGE_PUBLISHER_ROLE }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - id: registry
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
+        with:
+          mask-password: 'true'
       - name: Publish to Amazon ECR
+        env:
+          REGISTRY: ${{ steps.registry.outputs.registry }}
         run: |
           set -euo pipefail
           repository=zabbix-kubernetes-stack/timescaledb
-          tag="${IMAGE##*:}"
+          tag="17-${GITHUB_SHA}"
+          remote="${REGISTRY}/${repository}:${tag}"
           if ! aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$tag" >/dev/null 2>&1; then
-            docker push "$IMAGE"
+            docker tag "$IMAGE" "$remote"
+            docker push "$remote"
           fi
           digest="$(aws ecr describe-images --repository-name "$repository" --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
-          printf 'TIMESCALE_IMAGE=%s@%s\n' "$IMAGE" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Published tag: %s\nDigest: %s\n' "$tag" "$digest" >> "$GITHUB_STEP_SUMMARY"
