@@ -39,7 +39,7 @@ Resources:
     Type: AWS::EKS::Nodegroup
     Properties:
       ClusterName: !Ref ClusterName
-      NodegroupName: database-and-workloads
+      NodegroupName: workloads
       Subnets: !Ref WorkerSubnets
       NodeRole: !GetAtt NodeRole.Arn
       AmiType: AL2023_x86_64_STANDARD

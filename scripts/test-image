@@ -6,15 +6,17 @@ network="zabbix-image-test-$$"
 db="$network-db"
 server="$network-server"
 docker network create "$network" >/dev/null
+subnet="$(docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' "$network")"
 cleanup() {
   docker rm -f "$server" "$db" >/dev/null 2>&1 || true
   docker network rm "$network" >/dev/null
 }
 trap cleanup EXIT
 
-docker run -d --name "$db" --network "$network" --user 26 --entrypoint sh "$image" -ec '
+docker run -d --name "$db" --network "$network" -e "TEST_SUBNET=$subnet" --user 26 --entrypoint sh "$image" -ec '
   export PATH=/usr/lib/postgresql/17/bin:$PATH
   initdb --encoding=UTF8 --auth-local=trust --auth-host=scram-sha-256 -D /tmp/test-pg
+  echo "host zabbix zabbix $TEST_SUBNET scram-sha-256" >> /tmp/test-pg/pg_hba.conf
   exec postgres -D /tmp/test-pg -k /tmp -c shared_preload_libraries=timescaledb -c listen_addresses="*"
 ' >/dev/null
 for attempt in {1..30}; do

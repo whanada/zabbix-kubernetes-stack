@@ -6,6 +6,6 @@ cluster=zabbix-kubernetes-stack
 subnets="$(aws cloudformation describe-stacks --stack-name "eksctl-$cluster-cluster" \
   --query "Stacks[0].Outputs[?OutputKey=='SubnetsPrivate'].OutputValue | [0]" --output text)"
 oidc="$(aws eks describe-cluster --name "$cluster" --query cluster.identity.oidc.issuer --output text)"
-aws cloudformation deploy --stack-name "$cluster-workers" --template-file infra/workers.yaml \
+aws cloudformation deploy --stack-name "$cluster-workers-136" --template-file infra/workers.yaml \
   --capabilities CAPABILITY_IAM --no-fail-on-empty-changeset --parameter-overrides \
   "ClusterName=$cluster" "WorkerSubnets=$subnets" "OidcProviderPath=${oidc#https://}"

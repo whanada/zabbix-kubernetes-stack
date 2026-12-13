@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [images/timescaledb/**, .github/workflows/timescaledb.yaml]
+    paths: [images/timescaledb/**, scripts/test-image, .github/workflows/timescaledb.yaml]
 permissions:
   contents: read
   id-token: write

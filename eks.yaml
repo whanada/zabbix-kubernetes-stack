@@ -13,7 +13,7 @@ vpc:
   nat:
     gateway: Single
 managedNodeGroups:
-  - name: database-and-workloads
+  - name: workloads
     instanceType: m7i-flex.large
     desiredCapacity: 3
     minSize: 3
