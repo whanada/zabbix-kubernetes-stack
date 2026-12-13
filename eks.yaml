@@ -3,7 +3,7 @@ kind: ClusterConfig
 metadata:
   name: zabbix-kubernetes-stack
   region: us-east-1
-  version: "1.34"
+  version: "1.36"
 availabilityZones: [us-east-1a, us-east-1b, us-east-1c]
 autoModeConfig:
   enabled: false
@@ -14,7 +14,7 @@ vpc:
     gateway: Single
 managedNodeGroups:
   - name: database-and-workloads
-    instanceType: m6i.xlarge
+    instanceType: m7i-flex.large
     desiredCapacity: 3
     minSize: 3
     maxSize: 6

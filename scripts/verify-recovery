@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Pass a completed validation Backup name from scripts/verify.
+set -euo pipefail
+export AWS_REGION=us-east-1
+backup="${1:?Pass a completed CNPG Backup name}"
+context=zabbix
+source_cluster=zabbix-pg
+restore=zabbix-pg-restore
+kubectl -n "$context" wait "backup/$backup" --for=jsonpath='{.status.phase}'=completed --timeout=1m
+backup_id="$(kubectl -n "$context" get "backup/$backup" -o jsonpath='{.status.backupId}')"
+test -n "$backup_id"
+primary="$(kubectl -n "$context" get "cluster/$source_cluster" -o jsonpath='{.status.currentPrimary}')"
+image="$(kubectl -n "$context" get "cluster/$source_cluster" -o jsonpath='{.spec.imageName}')"
+role="$(kubectl -n "$context" get sa "$source_cluster" -o jsonpath='{.metadata.annotations.eks\.amazonaws\.com/role-arn}')"
+test -n "$role"
+point="check_$(date -u +%Y%m%d%H%M%S)"
+sql() {
+  kubectl -n "$context" exec "$primary" -c postgres -- psql -At -v ON_ERROR_STOP=1 -d zabbix "$@"
+}
+sql -c "CREATE TABLE public.$point (marker text PRIMARY KEY)" \
+    -c "INSERT INTO public.$point VALUES ('$point')" >/dev/null
+wal="$(sql -c "SELECT pg_walfile_name(pg_create_restore_point('$point'))")"
+sql -c "DROP TABLE public.$point" -c 'SELECT pg_switch_wal()' >/dev/null
+path="$(aws cloudformation describe-stacks --stack-name zabbix-kubernetes-stack-backups --query "Stacks[0].Outputs[?OutputKey=='BackupPath'].OutputValue | [0]" --output text)"
+for attempt in {1..30}; do
+  archived="$(aws s3 ls "$path/$source_cluster/wals/${wal:0:16}/$wal" --recursive)"
+  if [[ -n "$archived" ]]; then break; fi
+  sleep 10
+done
+test -n "$archived"
+
+# Use a disposable storage class so this test does not retain an EBS volume.
+kubectl apply -f - <<'YAML'
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: zabbix-restore-gp3
+provisioner: ebs.csi.aws.com
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  type: gp3
+  encrypted: "true"
+YAML
+kubectl create -f - <<YAML
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: $restore
+  namespace: $context
+spec:
+  instances: 1
+  imageName: $image
+  postgresql:
+    shared_preload_libraries: [timescaledb]
+  storage:
+    storageClass: zabbix-restore-gp3
+    size: 50Gi
+  serviceAccountTemplate:
+    metadata:
+      annotations:
+        eks.amazonaws.com/role-arn: $role
+  bootstrap:
+    recovery:
+      source: archive
+      recoveryTarget:
+        backupID: "$backup_id"
+        targetName: "$point"
+  externalClusters:
+    - name: archive
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: zabbix-pg-s3
+          serverName: $source_cluster
+YAML
+kubectl -n "$context" wait "cluster/$restore" --for=condition=Ready --timeout=20m
+restored="$(kubectl -n "$context" get "cluster/$restore" -o jsonpath='{.status.currentPrimary}')"
+result="$(kubectl -n "$context" exec "$restored" -c postgres -- psql -At -v ON_ERROR_STOP=1 -d zabbix -c "SELECT marker FROM public.$point")"
+[[ "$result" == "$point" ]]
+printf 'Restored marker %s from archived WAL segment %s.\n' "$result" "$wal"
+kubectl -n "$context" delete "cluster/$restore" --wait=true
