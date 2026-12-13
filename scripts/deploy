@@ -40,7 +40,7 @@ kubectl -n cnpg-system rollout status deploy/barman-cloud --timeout=5m
 kubectl apply --server-side -f "https://github.com/sagh0900/zabbix-operator/releases/download/v${zabbix_operator_version}/install.yaml"
 kubectl -n zabbix-operator rollout status deploy/zabbix-operator-controller-manager --timeout=5m
 
-kubectl create namespace zabbix --dry-run=client -o yaml | kubectl apply -f -
+kubectl create namespace zabbix --dry-run=client -o yaml | kubectl apply --server-side --validate=false -f -
 if ! kubectl -n zabbix get secret zabbix-db-credentials >/dev/null 2>&1; then
   password="$(openssl rand -hex 32)"
   kubectl -n zabbix create secret generic zabbix-db-credentials \
@@ -49,9 +49,9 @@ if ! kubectl -n zabbix get secret zabbix-db-credentials >/dev/null 2>&1; then
   unset password
 fi
 sed -e "s|BACKUP_PATH|$backup_path|" -e "s|BARMAN_ROLE_ARN|$role_arn|" \
-  -e "s|TIMESCALE_IMAGE|$TIMESCALE_IMAGE|" manifests/database.yaml | kubectl apply -f -
+  -e "s|TIMESCALE_IMAGE|$TIMESCALE_IMAGE|" manifests/database.yaml | kubectl apply --server-side --validate=false -f -
 kubectl -n zabbix wait cluster/zabbix-pg --for=condition=Ready --timeout=15m
-kubectl apply -f manifests/zabbix.yaml
+kubectl apply --server-side --validate=false -f manifests/zabbix.yaml
 kubectl -n zabbix wait zabbixsystem/zabbix --for=condition=ServerActive --timeout=15m
 
 policy_name=ZabbixEKSLoadBalancerController
@@ -66,12 +66,15 @@ eksctl create iamserviceaccount --cluster "$cluster" --region "$region" --namesp
 vpc="$(aws eks describe-cluster --name "$cluster" --region "$region" --query 'cluster.resourcesVpcConfig.vpcId' --output text)"
 helm upgrade --install aws-load-balancer-controller aws-load-balancer-controller \
   --repo https://aws.github.io/eks-charts --version "$lbc_chart_version" \
-  --namespace kube-system --wait --timeout 5m --set "clusterName=$cluster" \
+  --namespace kube-system --set "clusterName=$cluster" \
   --set "region=$region" --set "vpcId=$vpc" --set serviceAccount.create=false \
   --set serviceAccount.name=aws-load-balancer-controller --set enableServiceMutatorWebhook=false
+kubectl -n kube-system wait deployment/aws-load-balancer-controller --for=condition=Available --timeout=10m
 sed "s|CERT_ARN|$CERT_ARN|" manifests/traefik-values.yaml | \
   helm upgrade --install traefik traefik --repo https://traefik.github.io/charts \
     --version "$traefik_chart_version" --namespace traefik --create-namespace \
-    --wait --timeout 10m --values -
+    --values -
+kubectl -n traefik wait deployment/traefik --for=condition=Available --timeout=10m
+kubectl -n traefik wait service/traefik --for=jsonpath='{.status.loadBalancer.ingress[0].hostname}' --timeout=10m
 
 printf '%s\n' 'Traefik is ready. Validate the database and rotate the default Zabbix admin password over port-forward before applying manifests/ingress.yaml.'
