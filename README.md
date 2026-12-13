@@ -16,7 +16,7 @@ Use AWS credentials for the target account and install `aws`, `eksctl`, `kubectl
 `helm`, `curl`, `openssl` and Python 3. AWS CloudFormation manages the EKS infrastructure and the separate Barman resource stack.
 
 1. Run `eksctl create cluster -f eks.yaml`.
-2. Set `TIMESCALE_IMAGE` to a digest-pinned, CNPG-compatible TimescaleDB Community image supported by the Zabbix version. Include the PostgreSQL version tag before the digest so CloudNativePG can identify the major version. Set `CERT_ARN` to the issued ACM certificate for the frontend in `us-east-1`.
+2. Deploy `infra/images.yaml` using CloudFormation and set the GitHub repository variable `AWS_IMAGE_PUBLISHER_ROLE` to its `PublisherArn` output. Run the **Build the TimescaleDB image** workflow and use the pinned image URI from its summary. Set `TIMESCALE_IMAGE` to a digest-pinned, CNPG-compatible TimescaleDB Community image supported by the Zabbix version. Include the PostgreSQL version tag before the digest so CloudNativePG can identify the major version. Set `CERT_ARN` to the issued ACM certificate for the frontend in `us-east-1`.
 3. Run `scripts/deploy`. It creates the backup resources and reconciles Kubernetes workloads without publishing the frontend route.
 4. Set your context with `aws eks update-kubeconfig --region us-east-1 --name zabbix-kubernetes-stack` and run `scripts/verify`. It checks synchronous commits, TimescaleDB hypertables, a completed base backup, and archived WAL in S3.
 5. Run `kubectl -n zabbix port-forward svc/zabbix-web 18080:80` and run `scripts/secure-admin` in a separate terminal. It rotates the initial password and saves the new credentials in the namespace's `zabbix-admin-credentials` Secret.
