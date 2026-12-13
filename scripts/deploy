@@ -31,13 +31,13 @@ stack_output() {
 backup_path="$(stack_output BackupPath)"
 role_arn="$(stack_output BarmanRoleArn)"
 
-kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/v${cert_manager_version}/cert-manager.yaml"
+kubectl apply --server-side -f "https://github.com/cert-manager/cert-manager/releases/download/v${cert_manager_version}/cert-manager.yaml"
 kubectl -n cert-manager rollout status deploy/cert-manager-webhook --timeout=5m
-kubectl apply --server-side -f "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-${cnpg_version%.*}/releases/cnpg-${cnpg_version}.yaml"
+kubectl apply --server-side -f "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/v${cnpg_version}/releases/cnpg-${cnpg_version}.yaml"
 kubectl -n cnpg-system rollout status deploy/cnpg-controller-manager --timeout=5m
 kubectl apply --server-side -f "https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v${barman_version}/manifest.yaml"
 kubectl -n cnpg-system rollout status deploy/barman-cloud --timeout=5m
-kubectl apply -f "https://github.com/sagh0900/zabbix-operator/releases/download/v${zabbix_operator_version}/install.yaml"
+kubectl apply --server-side -f "https://github.com/sagh0900/zabbix-operator/releases/download/v${zabbix_operator_version}/install.yaml"
 kubectl -n zabbix-operator rollout status deploy/zabbix-operator-controller-manager --timeout=5m
 
 kubectl create namespace zabbix --dry-run=client -o yaml | kubectl apply -f -

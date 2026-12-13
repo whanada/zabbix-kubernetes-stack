@@ -1,4 +1,4 @@
-ARG POSTGRES_IMAGE=ghcr.io/cloudnative-pg/postgresql:17.7-system-trixie@sha256:08775f8bdeb112878b8f2ef63578c47959ee332fc9e076d5d6735a710c4500e2
+ARG POSTGRES_IMAGE=ghcr.io/cloudnative-pg/postgresql:17.11-system-trixie@sha256:0c4a645863c9f9b756c3dabb3082af89e904d65c8ea2d78aad6c74fe450484cc
 FROM ${POSTGRES_IMAGE} AS runtime
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade postgresql-17 \

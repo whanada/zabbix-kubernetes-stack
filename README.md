@@ -25,3 +25,13 @@ Use AWS credentials for the target account and install `aws`, `eksctl`, `kubectl
 When validating recovery, restore into a separate CloudNativePG Cluster from the Barman
 `ObjectStore` and verify the expected rows and hypertables. Test database failover and Zabbix
 server failover separately. The PostgreSQL service used by Zabbix is `zabbix-pg-rw`.
+
+### Recover from a stalled EKS bootstrap
+
+If eksctl has created the control plane and VPC CNI but has not submitted a node
+group or the other add-ons, stop the stalled eksctl operation and associate the
+cluster IAM OIDC provider with `eksctl utils associate-iam-oidc-provider --cluster
+zabbix-kubernetes-stack --region us-east-1 --approve`. Run
+`scripts/provision-workers` to submit the worker group, CoreDNS, kube-proxy and
+the EBS CSI driver through CloudFormation. The worker template expects those
+resources to be absent or already owned by its stack.

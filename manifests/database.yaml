@@ -58,6 +58,7 @@ spec:
     initdb:
       database: zabbix
       owner: zabbix
+      dataChecksums: true
       secret:
         name: zabbix-db-credentials
       postInitApplicationSQL:
@@ -69,6 +70,7 @@ spec:
       method: any
       number: 1
       dataDurability: required
+      failoverQuorum: true
   plugins:
     - name: barman-cloud.cloudnative-pg.io
       isWALArchiver: true
