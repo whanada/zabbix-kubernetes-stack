@@ -30,7 +30,7 @@ SELECT pg_switch_wal();
 SQL
 
 backup="validation-$(date -u +%Y%m%d%H%M%S)"
-kubectl create -f - <<YAML
+kubectl create --validate=false -f - <<YAML
 apiVersion: postgresql.cnpg.io/v1
 kind: Backup
 metadata:

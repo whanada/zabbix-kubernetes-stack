@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Rotate the bootstrap administrator password through a local port-forward."""
+"""Rotate the EKS administrator password over a dedicated loopback port-forward."""
 
 import base64
 import json
+import re
 import secrets
+import select
 import subprocess
+import time
 import urllib.request
 
-URL = "http://127.0.0.1:18080/api_jsonrpc.php"
 SECRET = "zabbix-admin-credentials"
 
 
@@ -15,47 +17,76 @@ def kubectl(*args, **kwargs):
     return subprocess.check_output(["kubectl", "-n", "zabbix", *args], **kwargs)
 
 
-def call(method, params, token=None):
+def call(url, method, params, token=None):
     body = dict(jsonrpc="2.0", method=method, params=params, id=1)
     headers = {"Content-Type": "application/json-rpc"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(URL, json.dumps(body).encode(), headers)
-    with urllib.request.urlopen(request, timeout=20) as response:
+    request = urllib.request.Request(url, json.dumps(body).encode(), headers)
+    with urllib.request.urlopen(request, timeout=30) as response:
         reply = json.load(response)
     return reply.get("result")
 
 
-def login(password):
-    return call("user.login", {"username": "Admin", "password": password})
+def login(url, password):
+    return call(url, "user.login", {"username": "Admin", "password": password})
 
 
-existing = kubectl("get", "secret", SECRET, "--ignore-not-found", "-o", "json")
-if existing:
-    password = base64.b64decode(json.loads(existing)["data"]["password"]).decode()
-else:
+def rotate(url):
+    existing = kubectl("get", "secret", SECRET, "--ignore-not-found", "-o", "json")
+    if existing:
+        password = base64.b64decode(json.loads(existing)["data"]["password"]).decode()
+        if login(url, password):
+            if login(url, "zabbix"):
+                raise SystemExit("The default credentials still work.")
+            print("Verified Admin login with the stored credential.")
+            return
+
+    token = login(url, "zabbix")
+    if not token:
+        raise SystemExit("Neither the stored nor bootstrap credentials can log in.")
+    users = call(url, "user.get", {"filter": {"username": ["Admin"]}}, token)
+    if not users:
+        raise SystemExit("Could not find the Admin account.")
     password = secrets.token_urlsafe(36)
     secret = {
         "apiVersion": "v1",
         "kind": "Secret",
         "metadata": {"name": SECRET, "namespace": "zabbix"},
         "type": "kubernetes.io/basic-auth",
-        "stringData": {"username": "Admin", "password": password},
+        "data": {
+            "username": base64.b64encode(b"Admin").decode(),
+            "password": base64.b64encode(password.encode()).decode(),
+        },
     }
-    kubectl("create", "-f", "-", input=json.dumps(secret).encode())
-
-if not login(password):
-    token = login("zabbix")
-    if not token:
-        raise SystemExit("Neither the stored nor bootstrap credentials can log in.")
-    users = call("user.get", {"filter": {"username": ["Admin"]}}, token)
-    if not users:
-        raise SystemExit("Could not find the Admin account.")
+    kubectl("apply", "--server-side", "--force-conflicts", "--field-manager=zabbix-admin-bootstrap", "--validate=false", "-f", "-", input=json.dumps(secret).encode())
     updated = call(
-        "user.update", {"userid": users[0]["userid"], "passwd": password, "current_passwd": "zabbix"}, token
+        url, "user.update", {"userid": users[0]["userid"], "passwd": password, "current_passwd": "zabbix"}, token
     )
-    if not updated or not login(password):
+    if not updated or not login(url, password) or login(url, "zabbix"):
         raise SystemExit("Could not verify the new Admin password.")
-if login("zabbix"):
-    raise SystemExit("The default Zabbix password still works.")
-print("Verified Admin login with the rotated password.")
+    print("Verified Admin login with the rotated credential.")
+
+
+def forwarded_url(forward):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline and forward.poll() is None:
+        readable, _, _ = select.select([forward.stdout], [], [], 1)
+        if readable:
+            line = forward.stdout.readline()
+            match = re.match(r"Forwarding from 127\.0\.0\.1:(\d+) -> ", line)
+            if match:
+                return f"http://127.0.0.1:{match.group(1)}/api_jsonrpc.php"
+    raise SystemExit("Could not start the port-forward to the EKS frontend.")
+
+
+with subprocess.Popen(
+    ["kubectl", "-n", "zabbix", "port-forward", "--address", "127.0.0.1", "svc/zabbix-web", ":80"],
+    stdout=subprocess.PIPE,
+    stderr=subprocess.STDOUT,
+    text=True,
+) as forward:
+    try:
+        rotate(forwarded_url(forward))
+    finally:
+        forward.terminate()

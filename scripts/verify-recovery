@@ -30,7 +30,7 @@ done
 test -n "$archived"
 
 # Use a disposable storage class so this test does not retain an EBS volume.
-kubectl apply -f - <<'YAML'
+kubectl apply --server-side --validate=false -f - <<'YAML'
 apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -42,7 +42,7 @@ parameters:
   type: gp3
   encrypted: "true"
 YAML
-kubectl create -f - <<YAML
+kubectl create --validate=false -f - <<YAML
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
