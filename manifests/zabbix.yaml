@@ -1,0 +1,44 @@
+apiVersion: zabbix.io/v1alpha1
+kind: ZabbixDatabase
+metadata:
+  name: zabbix-db
+  namespace: zabbix
+spec:
+  clusterRef:
+    name: zabbix-pg
+  credentialsRef:
+    secretName: zabbix-db-credentials
+  tls:
+    mode: verify-full
+    caSecretRef:
+      name: zabbix-pg-ca
+      key: ca.crt
+---
+apiVersion: zabbix.io/v1alpha1
+kind: ZabbixSystem
+metadata:
+  name: zabbix
+  namespace: zabbix
+spec:
+  version: "8.0.0"
+  imageFlavor: ubuntu
+  databaseRef:
+    name: zabbix-db
+  timezone: America/Sao_Paulo
+  upgrade:
+    requireBackupWithin: 36h
+  server:
+    env:
+      - name: ENABLE_TIMESCALEDB
+        value: "true"
+    replicas: 2
+    resources:
+      requests: {cpu: 500m, memory: 512Mi}
+      limits: {memory: 2Gi}
+    service:
+      type: ClusterIP
+  web:
+    replicas: 2
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {memory: 512Mi}

@@ -1,0 +1,39 @@
+name: Build the TimescaleDB image
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [images/timescaledb/**, .github/workflows/timescaledb.yaml]
+permissions:
+  contents: read
+  packages: write
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test PostgreSQL extension
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/timescaledb:17-${GITHUB_SHA}"
+          docker build -t "$image" images/timescaledb
+          docker run -d --name postgres -e POSTGRES_PASSWORD=validation \
+            --user 26 --entrypoint sh "$image" -ec '
+              export PATH=/usr/lib/postgresql/17/bin:$PATH
+              initdb -D /tmp/test-pg
+              exec postgres -D /tmp/test-pg -k /tmp -c shared_preload_libraries=timescaledb'
+          trap 'docker logs postgres; docker rm -f postgres' EXIT
+          for attempt in {1..30}; do
+            if docker exec postgres pg_isready -h /tmp -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec postgres psql -At -h /tmp -U postgres -v ON_ERROR_STOP=1 \
+            -c 'CREATE EXTENSION timescaledb;' -c 'SHOW timescaledb.license;' | grep -Fx timescale
+          echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Publish to GitHub Container Registry
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"

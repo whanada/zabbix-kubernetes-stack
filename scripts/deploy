@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+cluster=zabbix-kubernetes-stack
+region=us-east-1
+cnpg_version=1.31.0
+barman_version=0.16.0
+cert_manager_version=1.21.3
+zabbix_operator_version=0.2.1
+lbc_version=2.14.1
+lbc_chart_version=1.14.1
+traefik_chart_version=43.2.0
+: "${TIMESCALE_IMAGE:?Set the digest-pinned CNPG-compatible TimescaleDB Community image}"
+: "${CERT_ARN:?Set the AWS ACM certificate ARN for zabbix.wildeshanada.com}"
+
+export KUBECONFIG
+KUBECONFIG="$(mktemp)"
+trap 'rm -f "$KUBECONFIG"' EXIT
+aws eks update-kubeconfig --region "$region" --name "$cluster"
+kubectl wait nodes --all --for=condition=Ready --timeout=10m
+
+oidc="$(aws eks describe-cluster --name "$cluster" --region "$region" --query cluster.identity.oidc.issuer --output text)"
+aws cloudformation deploy --region "$region" --stack-name "$cluster-backups" \
+  --template-file infra/backups.yaml --capabilities CAPABILITY_IAM \
+  --parameter-overrides "OidcProviderPath=${oidc#https://}" --no-fail-on-empty-changeset
+stack_output() {
+  aws cloudformation describe-stacks --region "$region" --stack-name "$cluster-backups" \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue | [0]" --output text
+}
+backup_path="$(stack_output BackupPath)"
+role_arn="$(stack_output BarmanRoleArn)"
+
+kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/v${cert_manager_version}/cert-manager.yaml"
+kubectl -n cert-manager rollout status deploy/cert-manager-webhook --timeout=5m
+kubectl apply --server-side -f "https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-${cnpg_version%.*}/releases/cnpg-${cnpg_version}.yaml"
+kubectl -n cnpg-system rollout status deploy/cnpg-controller-manager --timeout=5m
+kubectl apply --server-side -f "https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v${barman_version}/manifest.yaml"
+kubectl -n cnpg-system rollout status deploy/barman-cloud --timeout=5m
+kubectl apply -f "https://github.com/sagh0900/zabbix-operator/releases/download/v${zabbix_operator_version}/install.yaml"
+kubectl -n zabbix-operator rollout status deploy/zabbix-operator-controller-manager --timeout=5m
+
+kubectl create namespace zabbix --dry-run=client -o yaml | kubectl apply -f -
+if ! kubectl -n zabbix get secret zabbix-db-credentials >/dev/null 2>&1; then
+  password="$(openssl rand -hex 32)"
+  kubectl -n zabbix create secret generic zabbix-db-credentials \
+    --type=kubernetes.io/basic-auth --from-literal=username=zabbix \
+    --from-file=password=<(printf '%s' "$password")
+  unset password
+fi
+sed -e "s|BACKUP_PATH|$backup_path|" -e "s|BARMAN_ROLE_ARN|$role_arn|" \
+  -e "s|TIMESCALE_IMAGE|$TIMESCALE_IMAGE|" manifests/database.yaml | kubectl apply -f -
+kubectl -n zabbix wait cluster/zabbix-pg --for=condition=Ready --timeout=15m
+kubectl apply -f manifests/zabbix.yaml
+kubectl -n zabbix wait zabbixsystem/zabbix --for=condition=ServerActive --timeout=15m
+
+policy_name=ZabbixEKSLoadBalancerController
+account="$(aws sts get-caller-identity --query Account --output text)"
+policy_arn="arn:aws:iam::$account:policy/$policy_name"
+if ! aws iam get-policy --policy-arn "$policy_arn" >/dev/null 2>&1; then
+  policy="$(curl -fsSL "https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v${lbc_version}/docs/install/iam_policy.json")"
+  aws iam create-policy --policy-name "$policy_name" --policy-document "$policy" >/dev/null
+fi
+eksctl create iamserviceaccount --cluster "$cluster" --region "$region" --namespace kube-system \
+  --name aws-load-balancer-controller --attach-policy-arn "$policy_arn" --approve
+vpc="$(aws eks describe-cluster --name "$cluster" --region "$region" --query 'cluster.resourcesVpcConfig.vpcId' --output text)"
+helm upgrade --install aws-load-balancer-controller aws-load-balancer-controller \
+  --repo https://aws.github.io/eks-charts --version "$lbc_chart_version" \
+  --namespace kube-system --wait --timeout 5m --set "clusterName=$cluster" \
+  --set "region=$region" --set "vpcId=$vpc" --set serviceAccount.create=false \
+  --set serviceAccount.name=aws-load-balancer-controller
+sed "s|CERT_ARN|$CERT_ARN|" manifests/traefik-values.yaml | \
+  helm upgrade --install traefik traefik --repo https://traefik.github.io/charts \
+    --version "$traefik_chart_version" --namespace traefik --create-namespace \
+    --wait --timeout 10m --values -
+
+printf '%s\n' 'Traefik is ready. Validate the database and rotate the default Zabbix admin password over port-forward before applying manifests/ingress.yaml.'

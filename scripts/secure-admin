@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Rotate the bootstrap administrator password through a local port-forward."""
+
+import base64
+import json
+import secrets
+import subprocess
+import urllib.request
+
+URL = "http://127.0.0.1:18080/api_jsonrpc.php"
+SECRET = "zabbix-admin-credentials"
+
+
+def kubectl(*args, **kwargs):
+    return subprocess.check_output(["kubectl", "-n", "zabbix", *args], **kwargs)
+
+
+def call(method, params, token=None):
+    body = dict(jsonrpc="2.0", method=method, params=params, id=1)
+    headers = {"Content-Type": "application/json-rpc"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = urllib.request.Request(URL, json.dumps(body).encode(), headers)
+    with urllib.request.urlopen(request, timeout=20) as response:
+        reply = json.load(response)
+    return reply.get("result")
+
+
+def login(password):
+    return call("user.login", {"username": "Admin", "password": password})
+
+
+existing = kubectl("get", "secret", SECRET, "--ignore-not-found", "-o", "json")
+if existing:
+    password = base64.b64decode(json.loads(existing)["data"]["password"]).decode()
+else:
+    password = secrets.token_urlsafe(36)
+    secret = {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {"name": SECRET, "namespace": "zabbix"},
+        "type": "kubernetes.io/basic-auth",
+        "stringData": {"username": "Admin", "password": password},
+    }
+    kubectl("create", "-f", "-", input=json.dumps(secret).encode())
+
+if not login(password):
+    token = login("zabbix")
+    if not token:
+        raise SystemExit("Neither the stored nor bootstrap credentials can log in.")
+    users = call("user.get", {"filter": {"username": ["Admin"]}}, token)
+    if not users:
+        raise SystemExit("Could not find the Admin account.")
+    updated = call(
+        "user.update", {"userid": users[0]["userid"], "passwd": password, "current_passwd": "zabbix"}, token
+    )
+    if not updated or not login(password):
+        raise SystemExit("Could not verify the new Admin password.")
+if login("zabbix"):
+    raise SystemExit("The default Zabbix password still works.")
+print("Verified Admin login with the rotated password.")

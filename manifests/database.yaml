@@ -1,0 +1,90 @@
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: zabbix-gp3
+provisioner: ebs.csi.aws.com
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+parameters:
+  type: gp3
+  encrypted: "true"
+---
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: zabbix-pg-s3
+  namespace: zabbix
+spec:
+  retentionPolicy: 14d
+  configuration:
+    destinationPath: BACKUP_PATH
+    s3Credentials:
+      inheritFromIAMRole: true
+    wal:
+      compression: lz4
+      maxParallel: 4
+    data:
+      compression: lz4
+      jobs: 2
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: zabbix-pg
+  namespace: zabbix
+spec:
+  instances: 3
+  imageName: TIMESCALE_IMAGE
+  primaryUpdateMethod: switchover
+  smartShutdownTimeout: 30
+  affinity:
+    podAntiAffinityType: required
+    topologyKey: topology.kubernetes.io/zone
+  storage:
+    size: 50Gi
+    storageClass: zabbix-gp3
+  resources:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      memory: 4Gi
+  serviceAccountTemplate:
+    metadata:
+      annotations:
+        eks.amazonaws.com/role-arn: BARMAN_ROLE_ARN
+  bootstrap:
+    initdb:
+      database: zabbix
+      owner: zabbix
+      secret:
+        name: zabbix-db-credentials
+      postInitApplicationSQL:
+        - CREATE EXTENSION IF NOT EXISTS timescaledb
+  postgresql:
+    shared_preload_libraries:
+      - timescaledb
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: zabbix-pg-s3
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: zabbix-pg-daily
+  namespace: zabbix
+spec:
+  schedule: "0 0 5 * * *"
+  backupOwnerReference: self
+  cluster:
+    name: zabbix-pg
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io

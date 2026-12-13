@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+kubectl -n zabbix wait zabbixsystem/zabbix --for=condition=ServerActive --timeout=5m
+kubectl -n zabbix wait cluster/zabbix-pg --for=condition=Ready --timeout=5m
+primary="$(kubectl -n zabbix get cluster zabbix-pg -o jsonpath='{.status.currentPrimary}')"
+kubectl -n zabbix exec -i "$primary" -c postgres -- psql -v ON_ERROR_STOP=1 -d zabbix <<'SQL'
+SHOW synchronous_standby_names;
+SHOW synchronous_commit;
+SELECT application_name, state, sync_state FROM pg_stat_replication;
+SELECT extversion FROM pg_extension WHERE extname = 'timescaledb';
+SHOW timescaledb.license;
+SELECT hypertable_name FROM timescaledb_information.hypertables ORDER BY hypertable_name;
+DO $$
+BEGIN
+  IF current_setting('synchronous_standby_names') NOT LIKE 'ANY 1 (%)'
+    OR current_setting('synchronous_commit') <> 'on'
+    OR NOT EXISTS (SELECT FROM pg_stat_replication WHERE state = 'streaming' AND sync_state = 'quorum')
+  THEN
+    RAISE EXCEPTION 'Synchronous quorum is missing';
+  END IF;
+  IF current_setting('timescaledb.license') <> 'timescale'
+    OR NOT EXISTS (SELECT FROM timescaledb_information.hypertables WHERE hypertable_name = 'history')
+    OR NOT EXISTS (SELECT FROM timescaledb_information.hypertables WHERE hypertable_name = 'trends')
+  THEN
+    RAISE EXCEPTION 'Zabbix TimescaleDB Community hypertables are missing';
+  END IF;
+END $$;
+SELECT pg_switch_wal();
+SQL
+
+backup="validation-$(date -u +%Y%m%d%H%M%S)"
+kubectl create -f - <<YAML
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata:
+  name: $backup
+  namespace: zabbix
+spec:
+  cluster:
+    name: zabbix-pg
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io
+YAML
+kubectl -n zabbix wait backup/"$backup" --for=jsonpath='{.status.phase}'=completed --timeout=20m
+backup_path="$(aws cloudformation describe-stacks --region us-east-1 --stack-name zabbix-kubernetes-stack-backups --query "Stacks[0].Outputs[?OutputKey=='BackupPath'].OutputValue | [0]" --output text)"
+archive="$(aws s3 ls "$backup_path/zabbix-pg/wals/" --recursive)"
+test -n "$archive"
+printf 'Backup %s is complete and archived WAL exists in S3.\n' "$backup"
