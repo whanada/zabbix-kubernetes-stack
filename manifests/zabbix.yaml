@@ -28,6 +28,14 @@ spec:
   upgrade:
     requireBackupWithin: 36h
   server:
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/instance: zabbix
+            app.kubernetes.io/component: server
     env:
       - name: ENABLE_TIMESCALEDB
         value: "true"
@@ -38,7 +46,17 @@ spec:
     service:
       type: ClusterIP
   web:
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/instance: zabbix
+            app.kubernetes.io/component: web
     replicas: 2
     resources:
       requests: {cpu: 100m, memory: 256Mi}
       limits: {memory: 512Mi}
+  webService:
+    enabled: false
