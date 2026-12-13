@@ -40,6 +40,8 @@ jobs:
           docker exec postgres psql -At -h /tmp -U postgres -v ON_ERROR_STOP=1 \
             -c 'CREATE EXTENSION timescaledb;' -c 'SHOW timescaledb.license;' | grep -Fx timescale
           echo "IMAGE=$image" >> "$GITHUB_ENV"
+      - name: Validate Zabbix TimescaleDB schema bootstrap
+        run: bash scripts/test-image "$IMAGE"
       - name: Publish to Amazon ECR
         run: |
           set -euo pipefail
